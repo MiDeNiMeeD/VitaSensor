@@ -1,0 +1,5 @@
+    marginTop: StatusBar.currentHeight || 0,
+import { StatusBar } from 'react-native';
+
+      style={{     marginTop: StatusBar.currentHeight || 0,}}
+

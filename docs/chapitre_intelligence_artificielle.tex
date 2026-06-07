@@ -1,0 +1,512 @@
+% =====================================================================
+%  SECTION : INTELLIGENCE ARTIFICIELLE — SYSTÈME VitSensor
+%  Rapport de Projet de Fin d'Études (PFE)
+%  ---------------------------------------------------------------------
+%  PRÉAMBULE REQUIS (à placer dans le préambule de votre document
+%  principal si ce n'est pas déjà fait) :
+%
+%  \usepackage[utf8]{inputenc}
+%  \usepackage[T1]{fontenc}
+%  \usepackage[french]{babel}
+%  \usepackage{graphicx}
+%  \usepackage{booktabs}
+%  \usepackage{tabularx}
+%  \usepackage{listings}
+%  \usepackage{xcolor}
+%  \usepackage{amsmath}
+%  \usepackage{float}
+%  \usepackage{caption}
+%
+%  CONFIGURATION DES LISTINGS (code) :
+%  \definecolor{codegray}{rgb}{0.95,0.95,0.95}
+%  \lstset{basicstyle=\ttfamily\footnotesize,backgroundcolor=\color{codegray},
+%          breaklines=true,frame=single,captionpos=b,showstringspaces=false}
+%
+%  REMARQUE : chaque figure est précédée d'un bloc « PROMPT IA » : un
+%  texte descriptif (en anglais, format optimal pour les générateurs
+%  d'images type DALL·E / Midjourney / Flux) permettant de générer
+%  l'illustration correspondante. Placez l'image générée dans le
+%  dossier figures/ sous le nom indiqué.
+% =====================================================================
+
+\section{Intelligence Artificielle et Analyse Prédictive}
+\label{sec:ia}
+
+\subsection{Introduction}
+
+Le cœur intelligent du système \textbf{VitSensor} repose sur un module
+d'intelligence artificielle composé de \textbf{quatre modèles complémentaires}
+de \emph{machine learning}. Ces modèles analysent en continu les signes vitaux
+des patients (fréquence cardiaque, saturation en oxygène, température) afin de :
+
+\begin{itemize}
+  \item détecter les \textbf{anomalies} en temps réel ;
+  \item classifier l'\textbf{état clinique} du patient (Stable / Surveillance / Critique) ;
+  \item évaluer le \textbf{risque cardiaque} ;
+  \item \textbf{prédire} l'évolution respiratoire (SpO\textsubscript{2}) à 30 minutes.
+\end{itemize}
+
+Cette section décrit le jeu de données et son processus d'entraînement,
+l'architecture de chaque modèle, l'architecture du \emph{pipeline} global,
+puis l'intégration avec la base de données MongoDB et le déroulé de l'analyse
+en temps réel.
+
+% =====================================================================
+\subsection{Jeu de données et entraînement}
+\label{sec:dataset}
+
+\subsubsection{Sources de données}
+
+L'entraînement initial s'appuie sur des \textbf{données synthétiques}
+physiologiquement réalistes (20 patients $\times$ 24 heures de surveillance,
+échantillonnées à 1~Hz), complétées par la possibilité d'utiliser des bases
+publiques réelles :
+
+\begin{itemize}
+  \item \textbf{PhysioNet MIT-BIH} : 48 enregistrements ECG annotés (250~Hz) ;
+  \item \textbf{PhysioNet MIMIC-III} : données de soins intensifs réelles et
+        anonymisées (40\,000+ patients) ;
+  \item \textbf{Données synthétiques} : générées avec des plages physiologiques
+        contrôlées, conformes au RGPD.
+\end{itemize}
+
+% ---------------------------------------------------------------------
+% PROMPT IA — figure:dataset_sources
+% « A clean, professional infographic diagram on a white background showing
+%   three data sources flowing into a central database cylinder labeled
+%   "VitSensor Dataset". Left side shows three labeled boxes: "PhysioNet
+%   MIT-BIH (ECG signals)", "MIMIC-III (ICU records)", and "Synthetic Data
+%   (20 patients x 24h)". Each box connects with an arrow to the central
+%   blue database cylinder. Below the cylinder, small icons of a heart rate,
+%   an oxygen drop (SpO2), and a thermometer. Medical, modern, flat vector
+%   style, blue and teal palette, soft shadows, no text errors. »
+% ---------------------------------------------------------------------
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=0.85\textwidth]{figures/dataset_sources.png}
+  \caption{Sources de données alimentant le jeu d'entraînement de VitSensor.}
+  \label{fig:dataset_sources}
+\end{figure}
+
+\subsubsection{Structure et validation des données}
+
+Chaque enregistrement contient un horodatage et un vecteur de signes vitaux.
+Le tableau~\ref{tab:ranges} présente les plages physiologiques utilisées pour
+valider les mesures et écarter les valeurs aberrantes.
+
+\begin{table}[H]
+  \centering
+  \begin{tabular}{|l|c|c|c|}
+    \hline
+    \textbf{Signe vital} & \textbf{Minimum} & \textbf{Maximum} & \textbf{Unité} \\
+    \hline
+    Fréquence cardiaque (HR)      & 40   & 200  & bpm \\
+    \hline
+    Saturation O\textsubscript{2} (SpO\textsubscript{2}) & 80   & 100  & \% \\
+    \hline
+    Température                    & 35.0 & 42.0 & \textdegree C \\
+    \hline
+    Amplitude ECG                 & -2.0 & +2.0 & mV \\
+    \hline
+  \end{tabular}
+  \caption{Plages physiologiques de validation des signes vitaux.}
+  \label{tab:ranges}
+\end{table}
+
+\subsubsection{Prétraitement}
+
+Le prétraitement enchaîne quatre étapes :
+\begin{enumerate}
+  \item \textbf{Nettoyage} : interpolation linéaire des valeurs manquantes,
+        suppression des valeurs physiologiquement impossibles ;
+  \item \textbf{Détection d'outliers} : méthode IQR et Z-score ;
+  \item \textbf{Normalisation} : standardisation \texttt{StandardScaler}
+        (moyenne 0, écart-type 1), ajustée uniquement sur l'ensemble
+        d'entraînement ;
+  \item \textbf{Équilibrage} : sur-échantillonnage des classes minoritaires
+        (\texttt{Warning}, \texttt{Critical}) par \textbf{SMOTE}
+        (\emph{Synthetic Minority Over-sampling Technique}, via la librairie
+        \texttt{imbalanced-learn}), appliqué \emph{uniquement} à l'ensemble
+        d'entraînement, combiné à la pondération \texttt{class\_weight='balanced'}.
+\end{enumerate}
+
+\noindent Le déséquilibre des classes étant le principal facteur limitant la
+détection des cas graves, deux mesures complémentaires ont été adoptées :
+\begin{itemize}
+  \item \textbf{Métrique d'optimisation orientée rappel} : la sélection des
+        modèles et la validation croisée optimisent désormais le
+        \texttt{recall\_macro} (et non l'exactitude globale), conformément à
+        l'exigence clinique « ne jamais manquer un cas critique » ;
+  \item \textbf{Seuils de décision sensibles au coût} : au lieu de retenir la
+        classe de probabilité maximale, une règle de décision abaisse le seuil
+        de déclenchement de la classe \texttt{Critical}
+        ($P(\text{Critical}) \geq 0.15$), privilégiant le rappel au prix de
+        quelques fausses alertes supplémentaires — un compromis acceptable en
+        contexte médical.
+\end{itemize}
+
+\subsubsection{Extraction de caractéristiques (\emph{feature engineering})}
+
+Les signaux bruts sont transformés en vecteurs de caractéristiques. Le
+tableau~\ref{tab:features} résume les familles de caractéristiques extraites.
+
+\begin{table}[H]
+  \centering
+  \begin{tabularx}{\textwidth}{|l|c|X|}
+    \hline
+    \textbf{Famille} & \textbf{Nb} & \textbf{Exemples} \\
+    \hline
+    Statistiques temporelles & 8  & moyenne, écart-type, min/max, tendance (pente) \\
+    \hline
+    Variabilité cardiaque (HRV) & 6 & SDNN, RMSSD, pNN50 \\
+    \hline
+    Domaine fréquentiel (FFT) & 8 & fréquence dominante, puissance par bande, entropie spectrale \\
+    \hline
+    Morphologie ECG & $\sim$20 & largeur QRS, segment ST, intervalle QT, amplitudes \\
+    \hline
+  \end{tabularx}
+  \caption{Familles de caractéristiques extraites des signaux.}
+  \label{tab:features}
+\end{table}
+
+% ---------------------------------------------------------------------
+% PROMPT IA — figure:preprocessing_pipeline
+% « A horizontal flowchart on a white background illustrating a data
+%   preprocessing pipeline for medical signals. Five connected rounded
+%   rectangles left to right, each with a small icon: (1) "Raw Vitals"
+%   with a wave icon, (2) "Cleaning / Interpolation" with a broom icon,
+%   (3) "Outlier Removal (IQR / Z-score)" with a filter icon,
+%   (4) "Normalization (StandardScaler)" with a scale icon,
+%   (5) "Feature Extraction (42 features)" with a grid icon. Arrows between
+%   boxes. Modern flat vector style, teal and dark-blue palette, clean,
+%   professional, suitable for an academic report. »
+% ---------------------------------------------------------------------
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=\textwidth]{figures/preprocessing_pipeline.png}
+  \caption{Chaîne de prétraitement et d'extraction de caractéristiques.}
+  \label{fig:preprocessing_pipeline}
+\end{figure}
+
+\subsubsection{Configuration d'entraînement}
+
+Les modèles ont été entraînés sous Python~3.10 (scikit-learn, TensorFlow~2.x).
+Le tableau~\ref{tab:trainconfig} récapitule les hyperparamètres principaux.
+
+\begin{table}[H]
+  \centering
+  \begin{tabularx}{\textwidth}{|l|X|}
+    \hline
+    \textbf{Modèle} & \textbf{Configuration} \\
+    \hline
+    Isolation Forest & \texttt{n\_estimators=100}, \texttt{contamination=0.03}, \texttt{max\_samples=256} \\
+    \hline
+    Random Forest & \texttt{n\_estimators=200}, \texttt{max\_depth=15}, \texttt{class\_weight='balanced'}, SMOTE + seuils sensibles au coût \\
+    \hline
+    Logistic Regression & \texttt{penalty='l2'}, \texttt{C=1.0}, \texttt{solver='lbfgs'}, \texttt{max\_iter=1000} \\
+    \hline
+    LSTM & 2 couches LSTM (64, 32), \texttt{dropout=0.2}, \texttt{optimizer=adam}, \texttt{loss=mse}, 50 époques \\
+    \hline
+  \end{tabularx}
+  \caption{Hyperparamètres d'entraînement des quatre modèles.}
+  \label{tab:trainconfig}
+\end{table}
+
+% =====================================================================
+\subsection{Architecture des modèles}
+\label{sec:models}
+
+Le tableau~\ref{tab:models} présente une vue comparative des quatre modèles.
+
+\begin{table}[H]
+  \centering
+  \begin{tabularx}{\textwidth}{|l|X|l|}
+    \hline
+    \textbf{Modèle} & \textbf{Objectif} & \textbf{Sortie} \\
+    \hline
+    Isolation Forest      & Détection d'anomalies (non supervisé) & Score d'anomalie (0--1) \\
+    \hline
+    Random Forest         & Classification d'état patient & Stable / Surveillance / Critique \\
+    \hline
+    Logistic Regression   & Prédiction de risque cardiaque & Probabilité (0--1) \\
+    \hline
+    LSTM                  & Prévision SpO\textsubscript{2} à 30 min & Valeur SpO\textsubscript{2} future \\
+    \hline
+  \end{tabularx}
+  \caption{Vue d'ensemble des quatre modèles d'IA.}
+  \label{tab:models}
+\end{table}
+
+\subsubsection{Modèle 1 — Isolation Forest (détection d'anomalies)}
+
+L'Isolation Forest isole les points par partitionnement aléatoire : les
+anomalies, plus faciles à isoler, obtiennent un score élevé. Avantages :
+apprentissage non supervisé (sans étiquettes), faible taux de fausses alertes,
+inférence rapide ($<$10~ms).
+
+\subsubsection{Modèle 2 — Random Forest (classification d'état)}
+
+Ensemble de 200 arbres de décision votant à la majorité. Il classe le patient
+en trois états. Pour corriger le très fort déséquilibre des classes (les
+patients « Critique » sont rares mais prioritaires), trois techniques ont été
+combinées : (i) sur-échantillonnage \textbf{SMOTE} des classes minoritaires sur
+l'ensemble d'entraînement, (ii) pondération \texttt{class\_weight='balanced'},
+et (iii) \textbf{seuils de décision sensibles au coût} abaissant le seuil de la
+classe \texttt{Critical}. La sélection du modèle est guidée par le rappel
+macro plutôt que par l'exactitude. Ces mesures ont fait passer le rappel sur la
+classe \texttt{Critical} de $8\,\%$ à $\sim\!78\,\%$ (cf.
+section~\ref{sec:results}).
+
+% ---------------------------------------------------------------------
+% PROMPT IA — figure:random_forest
+% « A clean educational diagram of a Random Forest on a white background.
+%   Show three or four small decision trees side by side, each with branching
+%   nodes (circles) and leaf nodes colored green (Stable), orange (Warning),
+%   red (Critical). Below the trees, a "Majority Vote" box aggregating the
+%   results into a final colored label "Critical". Flat vector style, soft
+%   shadows, blue accents, professional academic look, minimal clean text. »
+% ---------------------------------------------------------------------
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=0.8\textwidth]{figures/random_forest.png}
+  \caption{Principe du Random Forest : vote majoritaire de plusieurs arbres.}
+  \label{fig:random_forest}
+\end{figure}
+
+\subsubsection{Modèle 3 — Régression Logistique (risque cardiaque)}
+
+Classification binaire (risque faible / élevé) reposant sur une fonction
+sigmoïde~:
+\begin{equation}
+  P(\text{risque}) = \frac{1}{1 + e^{-(\mathbf{w}\cdot\mathbf{x} + b)}}
+\end{equation}
+Une probabilité $>0.7$ déclenche une alerte. Le modèle est interprétable :
+chaque coefficient $w_i$ indique l'influence d'une caractéristique.
+
+\subsubsection{Modèle 4 — LSTM (prévision respiratoire)}
+
+Le réseau récurrent LSTM capture les dépendances temporelles d'une fenêtre de
+10 minutes (600 pas, 2 caractéristiques : SpO\textsubscript{2} et HR) pour
+prédire la SpO\textsubscript{2} à 30 minutes. Architecture :
+\[
+\text{Entrée}(600{\times}2) \rightarrow \text{LSTM}(64) \rightarrow \text{Dropout}(0.2)
+\rightarrow \text{LSTM}(32) \rightarrow \text{Dropout}(0.2) \rightarrow \text{Dense}(16) \rightarrow \text{Dense}(1)
+\]
+
+% ---------------------------------------------------------------------
+% PROMPT IA — figure:lstm_architecture
+% « A clean neural network architecture diagram on a white background for an
+%   LSTM model. From left to right show labeled layer blocks connected by
+%   arrows: "Input (600 x 2)" then "LSTM 64 units" then "Dropout 0.2" then
+%   "LSTM 32 units" then "Dropout 0.2" then "Dense 16 (ReLU)" then
+%   "Dense 1 (SpO2)". Each block a rounded rectangle, gradient blue-to-teal,
+%   small recurrent-loop icon inside the LSTM blocks. On the right, a small
+%   line chart showing a predicted SpO2 curve dropping below 92%. Modern
+%   flat vector, professional, academic, crisp labels. »
+% ---------------------------------------------------------------------
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=\textwidth]{figures/lstm_architecture.png}
+  \caption{Architecture du réseau LSTM de prévision de la SpO\textsubscript{2}.}
+  \label{fig:lstm_architecture}
+\end{figure}
+
+% =====================================================================
+\subsection{Architecture du pipeline global}
+\label{sec:pipeline}
+
+Le pipeline relie les capteurs IoT, le \emph{backend} Node.js, le module Python
+d'IA et la base MongoDB. La figure~\ref{fig:global_pipeline} en présente la
+vue d'ensemble.
+
+% ---------------------------------------------------------------------
+% PROMPT IA — figure:global_pipeline
+% « A modern end-to-end system architecture diagram on a white background,
+%   left to right, with labeled layers connected by arrows:
+%   (1) "IoT Sensors" (heart, oxygen, thermometer icons) ->
+%   (2) "Node.js Backend (Express + Socket.io)" server icon ->
+%   (3) "MongoDB" database cylinder (storing VitalSigns) ->
+%   (4) "Python AI Bridge (predict_bridge.py)" gear icon ->
+%   (5) "4 ML Models" box listing Isolation Forest, Random Forest,
+%       Logistic Regression, LSTM ->
+%   (6) "Alerts & Predictions" returned to backend ->
+%   (7) "Dashboard / Mobile App" with a phone and a screen icon.
+%   Use a clean flat vector style, blue/teal palette, soft shadows,
+%   clear arrows, professional academic infographic, minimal correct text. »
+% ---------------------------------------------------------------------
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=\textwidth]{figures/global_pipeline.png}
+  \caption{Architecture globale du pipeline : des capteurs au tableau de bord.}
+  \label{fig:global_pipeline}
+\end{figure}
+
+% =====================================================================
+\subsection{Intégration base de données et analyse temps réel}
+\label{sec:integration}
+
+\subsubsection{Acquisition depuis MongoDB}
+
+Les signes vitaux sont stockés dans la collection \texttt{VitalSigns} de
+MongoDB. Lorsqu'une analyse est demandée, le service backend
+(\texttt{ai-analysis.service.ts}) récupère l'historique récent du patient,
+le met en forme, puis le transmet au module Python.
+
+\begin{lstlisting}[language=JavaScript,caption={Mise en forme des vitaux issus de MongoDB (extrait).}]
+const payloadVitals = [...vitals].reverse().map((v) => ({
+  timestamp: v.timestamp,
+  heartRate: v.heartRate,
+  spO2:      v.spO2,
+  temperature: v.temperature,
+  glucose:   v.glucose,
+}));
+const response = await runPythonAnalysis({ patientId, vitals: payloadVitals });
+\end{lstlisting}
+
+\subsubsection{Pont Node.js $\leftrightarrow$ Python}
+
+Le backend lance un processus Python (\texttt{predict\_bridge.py}) via
+\texttt{spawn}, lui envoie le \texttt{JSON} des vitaux sur l'entrée standard,
+et lit le résultat sur la sortie standard. Si moins de 620 points sont
+disponibles, le pont complète la séquence (la fenêtre LSTM exige 10 minutes de
+données). En cas d'échec du module Python, un \textbf{mécanisme de repli}
+fondé sur des seuils cliniques garantit la continuité de service.
+
+\begin{lstlisting}[language=Python,caption={Pont Python : lecture stdin, inférence, sortie JSON (extrait).}]
+payload = json.loads(sys.stdin.read())
+patient_id = str(payload.get("patientId"))
+vitals = _augment_for_warmup(payload.get("vitals") or [])   # complete a 620 points
+
+engine = SmartHospitalInference(load_models=True)
+for entry in vitals:
+    engine.add_patient_data(patient_id, {
+        "HR": entry["heartRate"], "SpO2": entry["spO2"],
+        "Temperature": entry["temperature"], "timestamp": ...,
+    })
+analysis = _build_analysis(engine, patient_id)   # 4 modeles + alertes
+print(json.dumps(analysis))
+\end{lstlisting}
+
+\subsubsection{Génération et persistance des résultats}
+
+Le module Python renvoie un objet structuré contenant : les sorties des quatre
+modèles, une liste d'\textbf{alertes} (type, sévérité, message, confiance) et
+des \textbf{recommandations} cliniques. Le backend
+(\texttt{persistAiOutcomes}) enregistre alors les alertes
+(collection \texttt{Alert}) et les prédictions (collection \texttt{Prediction})
+dans MongoDB, en évitant les doublons sur une fenêtre de 10 minutes, puis
+diffuse les nouveautés en temps réel via \texttt{Socket.io}.
+
+% ---------------------------------------------------------------------
+% PROMPT IA — figure:sequence_analysis
+% « A clean UML-style sequence diagram on a white background with five
+%   vertical lifelines labeled left to right: "IoT Sensor", "Node Backend",
+%   "MongoDB", "Python AI Bridge", "Dashboard". Horizontal arrows between
+%   them in order: Sensor -> Backend "send vitals", Backend -> MongoDB
+%   "store VitalSigns", Backend -> MongoDB "fetch recent vitals",
+%   Backend -> Python "spawn + JSON vitals", Python -> Python "run 4 models",
+%   Python -> Backend "alerts + predictions", Backend -> MongoDB
+%   "persist Alert / Prediction", Backend -> Dashboard "real-time push
+%   (Socket.io)". Professional, minimal, flat style, thin arrows, blue
+%   accents, clear readable labels, academic report quality. »
+% ---------------------------------------------------------------------
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=\textwidth]{figures/sequence_analysis.png}
+  \caption{Diagramme de séquence de l'analyse temps réel (BD $\rightarrow$ IA $\rightarrow$ alertes).}
+  \label{fig:sequence_analysis}
+\end{figure}
+
+% =====================================================================
+\subsection{Résultats et évaluation}
+\label{sec:results}
+
+Le tableau~\ref{tab:results} synthétise les performances obtenues sur
+l'ensemble de test, après application des techniques de gestion du déséquilibre
+décrites en section~\ref{sec:dataset}.
+
+\begin{table}[H]
+  \centering
+  \begin{tabularx}{\textwidth}{|l|X|l|}
+    \hline
+    \textbf{Modèle} & \textbf{Métrique principale} & \textbf{Score} \\
+    \hline
+    Isolation Forest    & Taux d'anomalies détectées & $\sim$3\,\% (faibles faux positifs) \\
+    \hline
+    Random Forest       & Exactitude / F1-macro & 88.4\,\% / 0.66 \\
+    \hline
+    Logistic Regression & ROC-AUC & 0.74 \\
+    \hline
+    LSTM                & Erreur absolue moyenne (MAE) & $\sim$3.8\,\% SpO\textsubscript{2} \\
+    \hline
+  \end{tabularx}
+  \caption{Performances des modèles sur l'ensemble de test.}
+  \label{tab:results}
+\end{table}
+
+\subsubsection{Impact de la gestion du déséquilibre}
+
+L'apport principal concerne la \textbf{détection des cas graves}. Le
+tableau~\ref{tab:recall} compare le rappel par classe avant et après
+l'introduction de SMOTE et des seuils sensibles au coût. Le rappel sur la
+classe \texttt{Critical} progresse de $8\,\%$ à $78\,\%$, et le F1 macro passe
+de $0.45$ à $0.66$ : le système devient réellement utilisable comme dispositif
+d'alerte précoce, au prix d'une légère baisse du rappel « Stable » (davantage
+d'alertes, compromis volontaire).
+
+\begin{table}[H]
+  \centering
+  \begin{tabular}{|l|c|c|c|}
+    \hline
+    \textbf{Classe} & \textbf{Rappel (avant)} & \textbf{Rappel (après)} & \textbf{Évolution} \\
+    \hline
+    Stable    & 97\,\% & 93\,\% & $-4$ pts \\
+    \hline
+    Warning   & 26\,\% & 61\,\% & $+35$ pts \\
+    \hline
+    Critical  & 8\,\%  & 78\,\% & $+70$ pts \\
+    \hline
+    \textbf{F1 macro} & 0.45 & 0.66 & $+0.21$ \\
+    \hline
+  \end{tabular}
+  \caption{Rappel par classe avant / après gestion du déséquilibre.}
+  \label{tab:recall}
+\end{table}
+
+\paragraph{Limites restantes.} Les modèles demeurent entraînés sur des
+\textbf{données synthétiques} ; les métriques constituent une validation de la
+méthodologie mais ne reflètent pas encore la performance clinique réelle. Une
+validation sur données réelles (PhysioNet / MIMIC-III) constitue la perspective
+prioritaire. Le système reste un \textbf{prototype académique}, non destiné à
+un usage clinique sans certification.
+
+% ---------------------------------------------------------------------
+% PROMPT IA — figure:confusion_matrix
+% « A clean 3x3 confusion matrix heatmap on a white background for patient
+%   status classification AFTER class-imbalance correction. Rows = actual
+%   classes, columns = predicted classes, labels "Stable", "Warning",
+%   "Critical". Show a STRONG dark-blue diagonal across all three classes
+%   (including Critical, now well detected), with only light off-diagonal
+%   cells. Approximate cell values: Stable row [9980, 520, 231];
+%   Warning row [150, 317, 53]; Critical row [30, 29, 210]. Include a color
+%   gradient legend on the right. Modern, minimal, data-visualization style,
+%   clear axis labels and readable numbers, professional academic look. »
+% ---------------------------------------------------------------------
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=0.7\textwidth]{figures/confusion_matrix.png}
+  \caption{Matrice de confusion de la classification d'état patient après
+           gestion du déséquilibre (rappel \texttt{Critical} $\approx 78\,\%$).}
+  \label{fig:confusion_matrix}
+\end{figure}
+
+\subsection{Conclusion}
+
+Le module d'IA de VitSensor combine détection non supervisée, classification
+supervisée et prévision temporelle pour offrir une surveillance proactive avec
+un horizon d'anticipation de 30 minutes. La gestion rigoureuse du déséquilibre
+des classes (SMOTE, pondération et seuils sensibles au coût) a permis de porter
+le rappel des cas critiques de $8\,\%$ à $\sim\!78\,\%$, condition essentielle
+pour un véritable système d'alerte précoce. Son intégration au backend via un
+pont Python, sa persistance dans MongoDB et sa diffusion temps réel en font une
+brique centrale du dispositif.

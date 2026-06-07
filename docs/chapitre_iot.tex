@@ -1,0 +1,388 @@
+% =====================================================================
+%  SECTION : INTERNET DES OBJETS (IoT) — SYSTÈME VitSensor
+%  Rapport de Projet de Fin d'Études (PFE)
+%  ---------------------------------------------------------------------
+%  PRÉAMBULE REQUIS (voir aussi chapitre IA) :
+%  \usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage[french]{babel}
+%  \usepackage{graphicx}\usepackage{booktabs}\usepackage{tabularx}
+%  \usepackage{listings}\usepackage{xcolor}\usepackage{float}\usepackage{caption}
+%
+%  Chaque figure est précédée d'un bloc « PROMPT IA » : un texte descriptif
+%  (en anglais, format optimal pour DALL·E / Midjourney / Flux) permettant de
+%  générer l'illustration. Placez l'image dans figures/ et décommentez la
+%  ligne \includegraphics correspondante.
+% =====================================================================
+
+\section{Architecture IoT et Acquisition des Signes Vitaux}
+\label{sec:iot}
+
+\subsection{Introduction}
+
+La couche \textbf{Internet des Objets (IoT)} constitue le point d'entrée du
+système VitSensor : ce sont les capteurs portés par le patient qui produisent,
+en continu, les signes vitaux analysés par les modèles d'intelligence
+artificielle (section~\ref{sec:ia}). Cette section justifie le \textbf{choix des
+capteurs} et du microcontrôleur, décrit les \textbf{protocoles de communication}
+employés, puis détaille la \textbf{chaîne de transmission} des données depuis le
+capteur jusqu'à la base de données MongoDB, ainsi que le \textbf{mode de
+connexion} entre l'IoT et la base.
+
+% ---------------------------------------------------------------------
+% PROMPT IA — figure:iot_overview
+% « A modern end-to-end IoT architecture infographic on a white background,
+%   flowing top to bottom or left to right: (1) a patient wearing wireless
+%   sensors (a finger pulse-oximeter clip, chest ECG electrodes, a small
+%   temperature probe); (2) an "ESP32 microcontroller" board collecting the
+%   signals; (3) a "Wi-Fi / Gateway" wireless icon; (4) a "Node.js Backend
+%   (REST API + Socket.io)" server box; (5) a "MongoDB" database cylinder;
+%   (6) an "AI Engine" gear box and a "Dashboard / Mobile App" screen.
+%   Connect everything with labeled arrows (Wi-Fi, HTTPS/JSON). Clean flat
+%   vector style, blue and teal medical palette, soft shadows, professional
+%   academic infographic, minimal correct text. »
+% ---------------------------------------------------------------------
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=\textwidth]{figures/iot_overview.png}
+  \caption{Vue d'ensemble de l'architecture IoT : du patient au tableau de bord.}
+  \label{fig:iot_overview}
+\end{figure}
+
+% =====================================================================
+\subsection{Sélection des capteurs}
+\label{sec:iot_capteurs}
+
+Le choix des capteurs répond à quatre critères : \textbf{pertinence clinique}
+(mesurer HR, SpO\textsubscript{2}, température, ECG), \textbf{coût} (prototype
+académique), \textbf{facilité d'intégration} (interfaces standard I\textsuperscript{2}C,
+analogique, 1-Wire) et \textbf{faible consommation} (patient mobile sur batterie).
+
+\subsubsection{Fréquence cardiaque et SpO\textsubscript{2} — MAX30102}
+
+Le \textbf{MAX30102} est un capteur optique (photopléthysmographie) intégrant à
+la fois la mesure de la \textbf{fréquence cardiaque} et de la
+\textbf{saturation en oxygène}. Il a été retenu car il combine deux mesures dans
+un seul composant à très faible coût et faible consommation.
+
+\begin{table}[H]
+  \centering
+  \begin{tabularx}{\textwidth}{|l|X|}
+    \hline
+    \textbf{Critère} & \textbf{Valeur} \\
+    \hline
+    Mesures            & Fréquence cardiaque + SpO\textsubscript{2} (LED rouge + infrarouge) \\
+    \hline
+    Interface          & I\textsuperscript{2}C \\
+    \hline
+    Tension            & 1.8 -- 3.3 V \\
+    \hline
+    Consommation       & $\sim$2 mA (faible) \\
+    \hline
+    Coût               & $\sim$3 USD \\
+    \hline
+    Justification      & Deux mesures clés en un composant, abordable et compact \\
+    \hline
+  \end{tabularx}
+  \caption{Caractéristiques du capteur MAX30102 (HR + SpO\textsubscript{2}).}
+  \label{tab:max30102}
+\end{table}
+
+\subsubsection{Électrocardiogramme — AD8232}
+
+Le \textbf{AD8232} est un module ECG mono-dérivation (\emph{single-lead})
+fournissant un signal analogique à 250~Hz, fréquence standard pour l'ECG. Il est
+adapté à un dispositif \emph{portable} : léger, peu sensible aux interférences,
+suffisant pour la \emph{surveillance} (sans visée diagnostique certifiée).
+
+\subsubsection{Température — DS18B20}
+
+Le \textbf{DS18B20} est un capteur de température numérique (bus 1-Wire,
+précision $\pm0.5$\,\textdegree C). Numérique, il évite toute calibration ADC,
+coûte $\sim$2~USD et s'interface très simplement.
+
+\subsubsection{Synthèse des capteurs retenus}
+
+\begin{table}[H]
+  \centering
+  \begin{tabularx}{\textwidth}{|l|X|l|l|}
+    \hline
+    \textbf{Capteur} & \textbf{Mesure} & \textbf{Interface} & \textbf{Coût} \\
+    \hline
+    MAX30102 & HR + SpO\textsubscript{2} & I\textsuperscript{2}C & $\sim$3 USD \\
+    \hline
+    AD8232   & ECG (1 dérivation) & Analogique (ADC) & $\sim$15 USD \\
+    \hline
+    DS18B20  & Température & 1-Wire & $\sim$2 USD \\
+    \hline
+    ESP32    & Microcontrôleur (collecte + Wi-Fi) & --- & $\sim$8 USD \\
+    \hline
+    \multicolumn{3}{|l|}{\textbf{Coût estimé par patient}} & $\sim$30--50 USD \\
+    \hline
+  \end{tabularx}
+  \caption{Capteurs retenus pour le prototype VitSensor.}
+  \label{tab:capteurs}
+\end{table}
+
+% ---------------------------------------------------------------------
+% PROMPT IA — figure:sensors_set
+% « A clean product-style flat illustration on a white background showing
+%   four labeled electronics modules arranged in a row: a small red MAX30102
+%   pulse-oximeter breakout board labeled "MAX30102 (HR + SpO2)", an AD8232
+%   ECG module with three electrode wires labeled "AD8232 (ECG)", a small
+%   DS18B20 temperature probe labeled "DS18B20 (Temperature)", and an ESP32
+%   dev board labeled "ESP32 (MCU + Wi-Fi)". Modern flat vector style, soft
+%   shadows, blue/teal accents, neat labels, academic catalog look. »
+% ---------------------------------------------------------------------
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=0.9\textwidth]{figures/sensors_set.png}
+  \caption{Ensemble des capteurs et du microcontrôleur retenus.}
+  \label{fig:sensors_set}
+\end{figure}
+
+% =====================================================================
+\subsection{Microcontrôleur : pourquoi l'ESP32 ?}
+\label{sec:esp32}
+
+Le microcontrôleur joue le rôle de \emph{nœud de collecte} : il lit les
+capteurs, agrège les mesures, les horodate et les transmet. L'\textbf{ESP32} a
+été préféré à l'Arduino Uno pour les raisons suivantes :
+
+\begin{itemize}
+  \item \textbf{Wi-Fi et Bluetooth intégrés} : pas de module réseau additionnel ;
+  \item \textbf{Puissance} : double cœur, mémoire suffisante pour bufferiser et
+        sérialiser du JSON ;
+  \item \textbf{ADC intégré} : lecture directe du signal analogique de l'AD8232 ;
+  \item \textbf{Faible coût} et large écosystème logiciel (Arduino / ESP-IDF).
+\end{itemize}
+
+% ---------------------------------------------------------------------
+% PROMPT IA — figure:wiring_schematic
+% « A clean wiring schematic diagram on a white background showing an ESP32
+%   board in the center with labeled pins, connected to three sensors:
+%   MAX30102 wired via I2C (SDA, SCL, 3V3, GND), AD8232 wired to an analog
+%   pin (OUTPUT to GPIO34, 3V3, GND), and DS18B20 wired to a digital pin
+%   (DATA to GPIO4 with a 4.7k pull-up resistor, 3V3, GND). Use colored wires,
+%   clear pin labels, a neat breadboard-style technical illustration, flat
+%   vector, professional electronics documentation look. »
+% ---------------------------------------------------------------------
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=\textwidth]{figures/wiring_schematic.png}
+  \caption{Schéma de câblage des capteurs sur l'ESP32.}
+  \label{fig:wiring_schematic}
+\end{figure}
+
+% =====================================================================
+\subsection{Protocoles de communication}
+\label{sec:iot_protocoles}
+
+La communication s'organise en deux niveaux.
+
+\subsubsection{Capteur $\leftrightarrow$ microcontrôleur (bus locaux)}
+
+\begin{table}[H]
+  \centering
+  \begin{tabular}{|l|l|l|}
+    \hline
+    \textbf{Capteur} & \textbf{Protocole} & \textbf{Broches ESP32} \\
+    \hline
+    MAX30102 & I\textsuperscript{2}C & SDA (GPIO21), SCL (GPIO22) \\
+    \hline
+    AD8232   & Analogique (ADC) & GPIO34 \\
+    \hline
+    DS18B20  & 1-Wire & GPIO4 (+ résistance pull-up 4.7~k\textOmega) \\
+    \hline
+  \end{tabular}
+  \caption{Bus de communication entre capteurs et ESP32.}
+  \label{tab:bus}
+\end{table}
+
+\subsubsection{Microcontrôleur $\leftrightarrow$ backend (réseau)}
+
+La transmission vers le serveur utilise le \textbf{Wi-Fi}, avec deux options :
+
+\begin{itemize}
+  \item \textbf{HTTP/HTTPS POST (retenu)} : l'ESP32 envoie périodiquement une
+        requête \texttt{POST} contenant un \textbf{payload JSON}. Simple, sans
+        infrastructure supplémentaire, parfaitement adapté à l'API REST du
+        backend ;
+  \item \textbf{MQTT (alternative)} : protocole \emph{publish/subscribe} via un
+        \emph{broker}, intéressant pour un parc de capteurs important et une
+        connectivité instable, mais nécessitant un composant supplémentaire.
+\end{itemize}
+
+Pour le prototype, le \textbf{HTTP POST en JSON} a été retenu car il s'intègre
+directement à l'API Node.js existante et reste facile à déboguer.
+
+% =====================================================================
+\subsection{Transmission des données : du capteur à la base}
+\label{sec:iot_transmission}
+
+\subsubsection{Format des données}
+
+Chaque cycle de mesure produit un objet JSON horodaté, aligné sur le modèle
+\texttt{VitalSigns} de la base :
+
+\begin{lstlisting}[language=Java,caption={Payload JSON émis par l'ESP32.}]
+{
+  "bedId": "665f1c...",          // lit associe au capteur
+  "heartRate": 82,
+  "spO2": 97,
+  "temperature": 36.8,
+  "timestamp": "2026-05-31T10:24:00Z"
+}
+\end{lstlisting}
+
+\subsubsection{Code embarqué (ESP32 / Arduino)}
+
+L'ESP32 se connecte au Wi-Fi puis poste les mesures vers l'endpoint
+d'ingestion du backend.
+
+\begin{lstlisting}[language=C++,caption={Transmission Wi-Fi HTTP depuis l'ESP32 (extrait).}]
+#include <WiFi.h>
+#include <HTTPClient.h>
+
+const char* ssid     = "Hospital_WiFi";
+const char* password = "********";
+const char* serverUrl = "http://192.168.1.100:5000/api/vitals";
+
+void sendVitals(float hr, float spo2, float temp, const char* bedId) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  HTTPClient http;
+  http.begin(serverUrl);
+  http.addHeader("Content-Type", "application/json");
+
+  String body = "{";
+  body += "\"bedId\":\"" + String(bedId) + "\",";
+  body += "\"heartRate\":" + String(hr) + ",";
+  body += "\"spO2\":" + String(spo2) + ",";
+  body += "\"temperature\":" + String(temp);
+  body += "}";
+
+  int code = http.POST(body);   // 201 = enregistre
+  http.end();
+}
+\end{lstlisting}
+
+\subsubsection{Pipeline de transmission}
+
+Le flux complet se déroule ainsi :
+\begin{enumerate}
+  \item Les capteurs produisent des mesures (HR/SpO\textsubscript{2} à $\sim$1~Hz,
+        ECG à 250~Hz) ;
+  \item L'ESP32 lit, agrège et horodate ces mesures, puis les sérialise en JSON ;
+  \item Toutes les $N$ secondes, l'ESP32 envoie une requête \texttt{POST} Wi-Fi
+        vers l'API REST du backend ;
+  \item Le backend valide, enregistre dans MongoDB, déclenche l'analyse IA et
+        diffuse les nouveautés en temps réel.
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+% PROMPT IA — figure:iot_sequence
+% « A clean UML-style sequence diagram on a white background with four
+%   vertical lifelines labeled left to right: "Sensors", "ESP32", "Node
+%   Backend (REST API)", "MongoDB". Horizontal arrows in order: Sensors ->
+%   ESP32 "read HR / SpO2 / Temp", ESP32 -> ESP32 "aggregate + timestamp +
+%   build JSON", ESP32 -> Backend "HTTP POST /api/vitals (JSON)", Backend ->
+%   Backend "validate + authenticate", Backend -> MongoDB "save VitalSigns",
+%   MongoDB -> Backend "ack", Backend -> Backend "trigger AI + Socket.io
+%   broadcast". Thin arrows, blue accents, minimal flat style, readable
+%   labels, professional academic quality. »
+% ---------------------------------------------------------------------
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=\textwidth]{figures/iot_sequence.png}
+  \caption{Diagramme de séquence de la transmission capteur $\rightarrow$ base de données.}
+  \label{fig:iot_sequence}
+\end{figure}
+
+% =====================================================================
+\subsection{Connexion IoT $\leftrightarrow$ base de données}
+\label{sec:iot_db}
+
+\subsubsection{Principe : passer par l'API, jamais en direct}
+
+Les capteurs ne se connectent \textbf{jamais directement} à MongoDB. Toute
+écriture transite par l'\textbf{API REST} du backend Node.js, ce qui garantit :
+\begin{itemize}
+  \item la \textbf{validation} et la normalisation des données ;
+  \item la \textbf{sécurité} (authentification, contrôle d'accès, pas
+        d'exposition de la base) ;
+  \item la \textbf{cohérence} (association au lit / patient, horodatage serveur) ;
+  \item le \textbf{découplage} : le matériel ignore le schéma de la base.
+\end{itemize}
+
+\subsubsection{Point d'ingestion et persistance}
+
+Le backend expose l'endpoint \texttt{POST /api/vitals}. À la réception, il crée
+un document dans la collection \texttt{VitalSigns} via l'ODM \textbf{Mongoose},
+puis émet un événement temps réel via \textbf{Socket.io} pour mettre à jour les
+tableaux de bord instantanément.
+
+\begin{lstlisting}[language=JavaScript,caption={Endpoint d'ingestion des vitaux côté backend (principe).}]
+// POST /api/vitals
+router.post('/', async (req, res) => {
+  const { bedId, patientId, heartRate, spO2, temperature, glucose } = req.body;
+
+  const vital = await VitalSigns.create({         // persistance MongoDB
+    bed: bedId, patient: patientId,
+    heartRate, spO2, temperature, glucose,
+    timestamp: new Date(),
+  });
+
+  io.to(`bed-${bedId}`).emit('vitals:new', vital); // diffusion temps reel
+  res.status(201).json({ success: true, data: { vital } });
+});
+\end{lstlisting}
+
+\subsubsection{Connexion du backend à MongoDB}
+
+Côté serveur, la connexion à la base est établie une seule fois au démarrage,
+via Mongoose et une chaîne de connexion configurable
+(\texttt{MONGODB\_URI}) :
+
+\begin{lstlisting}[language=JavaScript,caption={Connexion du backend à MongoDB (extrait \texttt{config/database.ts}).}]
+const mongoUri = process.env.MONGODB_URI
+  || 'mongodb://localhost:27017/smart_hospital';
+await mongoose.connect(mongoUri);
+\end{lstlisting}
+
+% ---------------------------------------------------------------------
+% PROMPT IA — figure:iot_db_connection
+% « A clean architecture diagram on a white background showing the connection
+%   layer between IoT and database. Left: an ESP32 board with a Wi-Fi icon.
+%   Center: a "Node.js REST API" box with a shield icon (validation + auth)
+%   and a small "Socket.io" lightning icon. Right: a "MongoDB" database
+%   cylinder with a "VitalSigns" collection label. Arrows: ESP32 -> API
+%   "HTTPS POST /api/vitals (JSON)", API -> MongoDB "Mongoose insert", API ->
+%   a phone/dashboard "real-time push". A dashed red crossed-out arrow goes
+%   directly from ESP32 to MongoDB labeled "no direct access". Flat vector,
+%   blue/teal palette, professional, clear labels. »
+% ---------------------------------------------------------------------
+\begin{figure}[H]
+  \centering
+  % \includegraphics[width=\textwidth]{figures/iot_db_connection.png}
+  \caption{Connexion sécurisée entre l'IoT et la base : l'API comme unique passerelle.}
+  \label{fig:iot_db_connection}
+\end{figure}
+
+% =====================================================================
+\subsection{Mode simulation}
+\label{sec:iot_simulation}
+
+En l'absence de matériel physique, VitSensor intègre un \textbf{simulateur} qui
+génère des flux de signes vitaux réalistes (profils stable, détérioration,
+critique) et les injecte par la même API \texttt{POST /api/vitals}. Le reste de
+la chaîne (validation, persistance, IA, temps réel) est ainsi testé de bout en
+bout, indépendamment du matériel.
+
+% =====================================================================
+\subsection{Conclusion}
+
+La couche IoT de VitSensor repose sur un ensemble de capteurs abordables
+(MAX30102, AD8232, DS18B20) pilotés par un ESP32, qui transmettent les signes
+vitaux en \textbf{JSON via HTTP/Wi-Fi} à l'API REST du backend. En imposant
+l'API comme \textbf{unique passerelle} vers MongoDB, l'architecture garantit
+validation, sécurité et découplage, tout en alimentant en temps réel les
+modèles d'IA et les tableaux de bord. Le mode simulation permet enfin de valider
+toute la chaîne sans dépendre du matériel physique.
